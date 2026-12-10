@@ -1,141 +1,265 @@
-<p align="center">
+<div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Pro1943/Mosaic/main/public/mosaic-mark-dark.svg">
-    <img src="https://raw.githubusercontent.com/Pro1943/Mosaic/main/public/mosaic-mark.svg" width="54" alt="Mosaic mark">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pro1943/mosaic/main/public/mosaic-mark-dark.svg">
+    <img src="https://raw.githubusercontent.com/pro1943/mosaic/main/public/mosaic-mark.svg" width="64" alt="Mosaic">
   </picture>
-</p>
 
-<h1 align="center">Mosaic API</h1>
+  <h1>Mosaic API</h1>
+  <p><strong>The source-comparison service behind Mosaic.</strong></p>
+  <p>Gather recent reporting, group coverage by story, and help readers compare what different outlets say.</p>
 
-<p align="center"><strong>The source-comparison engine behind Mosaic.</strong></p>
+  <p>
+    <a href="https://mosaic-api-avi4.onrender.com/health">API health</a>
+    &nbsp;·&nbsp;
+    <a href="https://mosaicnews-web.vercel.app">Open Mosaic</a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/pro1943/mosaic">Web application</a>
+  </p>
+</div>
 
-<p align="center">
-  <a href="https://mosaic-api-avi4.onrender.com/health"><strong>API health</strong></a>
-  &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://mosaicnews-web.vercel.app">Explore Mosaic</a>
-  &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/pro1943/mosaic">Frontend repository</a>
-</p>
+---
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Next.js-16.3-black?logo=nextdotjs" alt="Next.js 16.3">
-  <img src="https://img.shields.io/badge/TypeScript-5.7-3178c6?logo=typescript" alt="TypeScript 5.7">
-  <img src="https://img.shields.io/badge/Supabase-Postgres-3ecf8e?logo=supabase" alt="Supabase">
-  <img src="https://img.shields.io/badge/Deployed%20on-Render-46e3b7?logo=render" alt="Deployed on Render">
-</p>
+## Table of Contents
 
-<br>
+- [About](#about)
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Architecture](#architecture)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [Configuration](#configuration)
+- [Security](#security)
+- [How to Contribute](#how-to-contribute)
+- [What's Next](#whats-next)
+- [License](#license)
+- [Acknowledgements](#acknowledgements)
+- [Author](#author)
 
-## What it does
+---
 
-Mosaic API gathers recent coverage from multiple news providers, groups reports about the same event, and prepares the information that powers the Mosaic reading experience.
+## About
 
-It is designed to keep the analysis close to the reporting: preserve attribution, surface common ground, show differences in emphasis and framing, and never decide which source is correct.
+Mosaic API powers the feed and story-analysis experience in [Mosaic](https://mosaicnews-web.vercel.app). It collects coverage from multiple news providers, filters and clusters related articles, and serves cached stories to the web application.
 
-```text
-News providers -> recent multi-source coverage -> topic clustering -> structured comparison -> Mosaic web
+When a reader opens a story, the API can enrich indexed FreeNewsAPI articles with full text and generate a structured, source-by-source comparison and narrative. The aim is to show common ground and differences in emphasis while preserving attribution—not to decide which outlet is correct.
+
+This repository contains the backend API. The reader-facing web app is maintained separately in [pro1943/mosaic](https://github.com/pro1943/mosaic).
+
+---
+
+## Features
+
+- **Multi-provider ingestion:** GNews, NewsData, Currents, and FreeNewsAPI are fetched independently; one provider failing does not prevent the others from returning coverage.
+- **Story clustering:** Recent, news-like articles are grouped by headline similarity. A story needs at least two distinct outlet labels to qualify for comparison.
+- **Cached feed:** Story cards and analysis are persisted in Supabase; stale feed data triggers a background refresh.
+- **On-demand analysis:** Claim extraction, comparison, and narrative generation run when a reader opens a story, with results cached for reuse.
+- **Lazy full-text lookup:** FreeNewsAPI article details are requested by stored UUID on demand. If fewer than two distinct outlets can be enriched, comparisons fall back to the available provider summaries.
+- **AI failover:** Groq is the primary structured-generation provider when configured; Gemini is used when the Groq model chain fails. Generated results are validated before caching.
+- **Operational endpoints:** Health and database-readiness checks, plus authenticated maintenance routes for pruning stale data.
+
+---
+
+## Tech Stack
+
+| Area | Technology |
+| --- | --- |
+| API runtime | Next.js 16 route handlers on Node.js |
+| Language | TypeScript |
+| Persistence and cache | Supabase Postgres |
+| AI providers | Groq and Google Gemini |
+| News providers | GNews, NewsData, Currents, FreeNewsAPI |
+| Output validation | Zod |
+| Deployment | Render |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Web["Mosaic web client"] -->|HTTPS and JSON| Routes["Next.js API routes"]
+    Routes -->|Read and write| DB[("Supabase Postgres")]
+    Routes --> Pipeline["Feed and analysis pipeline"]
+    Pipeline -->|Ingestion| News["GNews<br/>NewsData<br/>Currents<br/>FreeNewsAPI"]
+    Pipeline -->|Structured generation| Groq["Groq"]
+    Groq -->|Unavailable or failed validation| Gemini["Gemini fallback"]
+    Pipeline -->|On story open| Details["FreeNewsAPI article details"]
+    Pipeline -->|Persist articles and analysis| DB
 ```
 
-## The pipeline
+The feed endpoints serve cached stories first. When the feed is missing or stale, the API runs ingestion and schedules additional work after responding. Opening a story triggers comparison and narrative generation; FreeNewsAPI detail lookups are limited to indexed article UUIDs and are cached in Supabase.
 
-| Stage | Responsibility |
+### Endpoint reference
+
+| Method and path | Purpose |
 | --- | --- |
-| Gather | Fetches coverage from GNews, NewsData, Currents News, and FreeNewsAPI |
-| Filter | Retains timely, news-like articles and removes stale coverage after three days |
-| Group | Clusters related reporting and requires at least two distinct reporting sources |
-| Compare | Extracts claims, maps shared claims, and preserves source-specific differences |
-| Deliver | Caches compact story cards and serves the frontend through JSON endpoints |
+| `GET /health` | Process health check. |
+| `GET /api/ready` | Database readiness check; returns `503` when unavailable. |
+| `GET /api/home?segment=initial\|rest\|all` | Read the story feed and trigger refresh when needed. |
+| `GET /api/home/status` | Read feed freshness and refresh status. |
+| `GET /api/home/more?offset=0` | Read the next cached feed page. |
+| `GET /api/topics/:topicId` | Read story metadata and source links. |
+| `GET /api/topics/:topicId/comparison` | Generate or read structured source comparison. |
+| `GET /api/topics/:topicId/narrative` | Generate or read the reader-facing narrative. |
+| `GET /api/sources/freenewsapi/:uuid` | Resolve a FreeNewsAPI UUID and redirect to the publisher article. |
+| `POST /api/maintenance/flush-cache` | Remove cache entries older than 24 hours, when the newest homepage cache entry is also over 24 hours old. |
+| `POST /api/maintenance/flush-articles` | Prune articles older than 31 days and full-text cache entries older than 7 days. |
 
-FreeNewsAPI contributes the recent English world-news headlines returned by `/v1/news` per ingestion run. The API stores each article UUID and resolves the original publisher URL and full text lazily through `/v1/details` when a source is opened or enriched. API requests use the documented `x-api-key` header and share a database-backed limit of 2 requests per second. Set `FREE_NEWS_API_KEY` to the key from FreeNewsAPI.
+---
 
-Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI for indexed FreeNewsAPI UUIDs. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. Apply `supabase/migrations/004_fulltext_cache.sql`, `supabase/migrations/005_freenewsapi_provider.sql`, and `supabase/migrations/006_freenewsapi_article_ids.sql` from the Mosaic web repository before deploying this API change.
+## Project Structure
 
-## AI provider strategy
+```text
+app/
+├── api/
+│   ├── home/                 # Feed, status, and pagination endpoints
+│   ├── maintenance/          # Authenticated cleanup endpoints
+│   ├── ready/                # Database readiness check
+│   ├── sources/              # Publisher URL resolution
+│   └── topics/               # Topic metadata, comparison, narrative
+└── health/                   # Process health check
+lib/mosaic/
+├── ai.ts                     # Structured generation and provider fallback
+├── db.ts                     # Supabase queries, clustering, and caches
+├── fulltext.ts               # FreeNewsAPI details and full-text cache
+├── news.ts                   # News-provider clients and normalization
+├── pipeline.ts               # Ingestion and story analysis workflows
+├── rateLimit.ts              # Per-process request limiter
+└── ...                       # Shared configuration, hashing, and types
+middleware.ts                 # CORS and browser-origin checks
+.env.example                  # Environment-variable template
+```
 
-Groq is the primary structured-generation provider. Requests rotate through up to three Groq keys and the configured content-generation models. If the Groq chain is unavailable, rate-limited, or fails validation, the API falls back to the configured Gemini chain.
+The database migrations are maintained in the web repository under [`supabase/migrations`](https://github.com/pro1943/mosaic/tree/main/supabase/migrations).
 
-Every generated response is validated before it is cached. Source-overlap is calculated by application code from the structured comparison data rather than supplied by a model.
+---
 
-## Key endpoints
+## Getting Started
 
-| Endpoint | Purpose |
+### Prerequisites
+
+- Node.js 20.9 or newer
+- pnpm
+- A Supabase project
+- Credentials for the required news and AI providers
+
+### Install and configure
+
+```bash
+git clone https://github.com/pro1943/mosaic-api.git
+cd mosaic-api
+pnpm install
+```
+
+Create a local environment file:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+On macOS or Linux, use `cp .env.example .env`. Set the values described in [Configuration](#configuration) before starting the API.
+
+Apply the database migrations from [`pro1943/mosaic/supabase/migrations`](https://github.com/pro1943/mosaic/tree/main/supabase/migrations) in numeric order before the first feed request. The schema includes the article, topic, feed-cache, analysis-cache, and FreeNewsAPI enrichment tables.
+
+### Run the API
+
+```bash
+pnpm dev -- --port 3001
+```
+
+The local API is available at [http://localhost:3001](http://localhost:3001). Verify the process and database connection:
+
+```bash
+curl http://localhost:3001/health
+curl http://localhost:3001/api/ready
+```
+
+`/health` checks that the process responds. `/api/ready` checks database availability and returns `503` when the database is unavailable.
+
+### Build and serve
+
+```bash
+pnpm typecheck
+pnpm build
+pnpm start
+```
+
+---
+
+## Configuration
+
+Copy `.env.example` and provide credentials through the API host's secret manager in production. Provider keys are used server-side and must not be sent to the web client.
+
+| Variable | Purpose |
 | --- | --- |
-| `GET /health` | Lightweight process health check |
-| `GET /api/ready` | Readiness check, including database availability |
-| `GET /api/home` | Initial news feed |
-| `GET /api/home/status` | Feed freshness and refresh state |
-| `GET /api/home/more` | Additional cached story cards |
-| `GET /api/topics/:topicId` | Story metadata and source list |
-| `GET /api/topics/:topicId/comparison` | Structured source comparison |
-| `GET /api/topics/:topicId/narrative` | Reader-facing synthesis |
-| `GET /api/sources/freenewsapi/:uuid` | Resolve a FreeNewsAPI UUID to the publisher article |
+| `SUPABASE_URL` | Supabase project URL. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side database access. Keep secret. |
+| `GEMINI_API_KEY` | Gemini generation and fallback key. Additional keys may be set as `GEMINI_API_KEY_2` and `_3`. |
+| `MOSAIC_AI_PROVIDER` | Set to `groq` to use Groq first; otherwise generation uses Gemini. |
+| `GROQ_API_KEY` | Groq key when Groq is selected. Optional rotation keys: `GROQ_API_KEY_2` and `_3`. |
+| `GROQ_MODELS` | Optional comma-separated Groq model order. |
+| `GEMINI_HOMEPAGE_MODELS` | Optional model chain for story-card generation. |
+| `GEMINI_ANALYSIS_MODELS` | Optional model chain for claim, comparison, and narrative generation. |
+| `GNEWS_API_KEY` | GNews provider credential. |
+| `NEWSDATA_API_KEY` | NewsData provider credential. |
+| `CURRENTS_API_KEY` | Currents provider credential. |
+| `FREE_NEWS_API_KEY` | FreeNewsAPI credential for headline ingestion and UUID-based article details. |
+| `FULLTEXT_ENRICHMENT` | Full-text enrichment is enabled by default; set to `false` to disable it. |
+| `CRON_SECRET` | Required in production for maintenance requests. |
+| `ALLOWED_ORIGINS` | Optional comma-separated list of additional browser origins allowed by CORS. |
 
-Maintenance routes require `CRON_SECRET` in production.
+The complete variable template and current model defaults are in [`.env.example`](./.env.example). Provider failures are isolated during ingestion, so missing credentials for one news provider do not prevent the other configured providers from being tried.
 
-<details>
-  <summary><strong>Run locally</strong></summary>
+---
 
-  <br>
+## Security
 
-  **Requirements**
+- **Keep secrets server-side.** Never commit `.env` files, expose provider keys to the browser, or use the Supabase service-role key outside the API.
+- **Protect maintenance routes.** In production, `POST /api/maintenance/flush-cache` and `POST /api/maintenance/flush-articles` require `Authorization: Bearer <CRON_SECRET>` or an `x-cron-secret` header.
+- **Understand the CORS boundary.** Localhost and Mosaic Vercel origins are allowed by default. Add other web origins through `ALLOWED_ORIGINS`. CORS is a browser control, not authentication.
+- **Respect analysis rate limits.** Comparison and narrative endpoints each allow five requests per minute per client IP per API process. The limiter is in memory; multiple deployed instances each maintain their own window.
+- **Use HTTPS in production.** Configure secrets in the deployment platform and restrict database access to the server-side service role.
 
-  - Node.js 20 or newer
-  - pnpm 10 or newer
-  - A Supabase project with the Mosaic schema applied
-  - News-provider and AI-provider API keys
+---
 
-  ```powershell
-  pnpm install
-  Copy-Item .env.example .env
-  pnpm dev -- --port 3001
-  ```
+## How to Contribute
 
-  The server will be available at [http://localhost:3001](http://localhost:3001).
-</details>
+There is no separate contribution guide in this repository yet. For a proposed change, open an issue before substantial work, then submit a focused pull request with a concise description and validation evidence.
 
-<details>
-  <summary><strong>Environment configuration</strong></summary>
+For code changes, run:
 
-  <br>
+```bash
+pnpm typecheck
+pnpm build
+```
 
-  Copy `.env.example` to `.env` and set the required values:
+If a change requires a database schema update, include the corresponding migration in the companion web repository and document its deployment order.
 
-  ```env
-  SUPABASE_URL=https://your-project.supabase.co
-  SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+---
 
-  MOSAIC_AI_PROVIDER=groq
-  GROQ_API_KEY=your-first-groq-key
-  GROQ_API_KEY_2=your-second-groq-key
-  GROQ_API_KEY_3=your-third-groq-key
-  GROQ_MODELS=openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b
+## What's Next
 
-  GEMINI_API_KEY=your-gemini-fallback-key
-  GNEWS_API_KEY=your-gnews-key
-  NEWSDATA_API_KEY=your-newsdata-key
-  CURRENTS_API_KEY=your-currents-key
-  FREE_NEWS_API_KEY=your-free-news-api-key
-  FULLTEXT_ENRICHMENT=true
-  ```
+These are proposed directions, not release commitments. Priorities may change as the service and its operational needs evolve.
 
-  Never commit `.env` or service-role keys.
-</details>
+- **Build an automated test baseline:** Cover API contracts, partial news-provider failures, cache behavior, full-text enrichment fallback, and Groq-to-Gemini failover.
+- **Improve production resilience:** Consider shared rate limiting and stronger coordination/backoff for deployments running multiple API instances.
+- **Expand operational visibility:** Track provider availability, latency, enrichment/cache hit rates, and AI fallback outcomes to make failures easier to diagnose.
+- **Publish the API contract:** Add versioned endpoint schemas and example responses so frontend changes can be validated against stable contracts.
 
-<details>
-  <summary><strong>Commands</strong></summary>
+---
 
-  <br>
+## License
 
-  | Command | Description |
-  | --- | --- |
-  | `pnpm dev` | Start the development server |
-  | `pnpm build` | Create a production build |
-  | `pnpm start` | Serve the production build |
-  | `pnpm typecheck` | Run TypeScript validation |
-</details>
+Original project code is licensed under the [MIT License](./LICENSE). Third-party libraries, media, and trademarks remain subject to their respective licenses and terms.
 
-<br>
+---
 
-<p align="center">
-  <a href="https://mosaicnews-web.vercel.app">Because one perspective never tells the whole story.</a>
-</p>
+## Acknowledgements
+
+Mosaic API builds on [Next.js](https://nextjs.org/), [Supabase](https://supabase.com/), [Google GenAI](https://ai.google.dev/gemini-api/docs), [Zod](https://zod.dev/), and the news and AI services listed above. Thanks to the teams maintaining these tools and APIs.
+
+---
+
+## Author
+
+Maintained by [Pro1943](https://github.com/pro1943).
