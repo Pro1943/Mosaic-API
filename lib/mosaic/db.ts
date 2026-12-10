@@ -6,6 +6,7 @@ import type {
   NormalizedArticle,
   ComparisonAnalysis,
   NarrativeAnalysis,
+  AnalysisSourceMode,
   TopicMeta,
   TopicSource,
 } from './types'
@@ -15,7 +16,7 @@ export const FRESHNESS_THRESHOLD_MS = 60 * 60 * 1000
 export const FRESH_NEWS_WINDOW_MS = 24 * 60 * 60 * 1000
 export const RETENTION_NEWS_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
 const ONE_HOUR_MS = FRESHNESS_THRESHOLD_MS
-const AI_ANALYSIS_CACHE_VERSION = 2
+const AI_ANALYSIS_CACHE_VERSION = 3
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 function ts() { return new Date().toISOString().slice(11, 23) }
@@ -619,7 +620,11 @@ export async function getTopicMeta(topicId: string): Promise<TopicMeta> {
   }
 }
 
-export async function getCachedExtractions(topicId: string): Promise<ArticleExtraction[] | null> {
+export async function getCachedExtractions(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+): Promise<ArticleExtraction[] | null> {
   const supabase = getSupabaseAdmin()
   const { data, error } = await supabase.from('article_extractions').select('extractions').eq('topic_id', topicId).maybeSingle()
   if (error) throw createMosaicError('SUPABASE_SOURCE_CLAIMS_SELECT_FAILED', 'Could not read cached source claim extraction.', error)
@@ -629,6 +634,8 @@ export async function getCachedExtractions(topicId: string): Promise<ArticleExtr
     typeof cached !== 'object' ||
     Array.isArray(cached) ||
     cached.prompt_version !== AI_ANALYSIS_CACHE_VERSION ||
+    cached.source_mode !== sourceMode ||
+    cached.source_signature !== sourceSignature ||
     !Array.isArray(cached.items)
   ) {
     return null
@@ -636,13 +643,20 @@ export async function getCachedExtractions(topicId: string): Promise<ArticleExtr
   return cached.items as ArticleExtraction[]
 }
 
-export async function upsertExtractions(topicId: string, extractions: ArticleExtraction[]) {
+export async function upsertExtractions(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+  extractions: ArticleExtraction[],
+) {
   const supabase = getSupabaseAdmin()
   const { error } = await supabase.from('article_extractions').upsert(
     {
       topic_id: topicId,
       extractions: {
         prompt_version: AI_ANALYSIS_CACHE_VERSION,
+        source_mode: sourceMode,
+        source_signature: sourceSignature,
         items: extractions,
       },
       updated_at: new Date().toISOString(),
@@ -652,19 +666,35 @@ export async function upsertExtractions(topicId: string, extractions: ArticleExt
   if (error) throw createMosaicError('SUPABASE_SOURCE_CLAIMS_UPSERT_FAILED', 'Could not cache source claim extraction.', error)
 }
 
-export async function getCachedComparison(topicId: string): Promise<ComparisonAnalysis | null> {
+export async function getCachedComparison(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+): Promise<ComparisonAnalysis | null> {
   const supabase = getSupabaseAdmin()
   const { data, error } = await supabase.from('comparison_cache').select('analysis').eq('topic_id', topicId).maybeSingle()
   if (error) throw createMosaicError('SUPABASE_COMPARISON_SELECT_FAILED', 'Could not read cached comparison analysis.', error)
   const cached = data?.analysis
-  if (!cached || typeof cached !== 'object' || Array.isArray(cached) || cached.prompt_version !== AI_ANALYSIS_CACHE_VERSION) {
+  if (
+    !cached ||
+    typeof cached !== 'object' ||
+    Array.isArray(cached) ||
+    cached.prompt_version !== AI_ANALYSIS_CACHE_VERSION ||
+    cached.source_mode !== sourceMode ||
+    cached.source_signature !== sourceSignature
+  ) {
     return null
   }
-  const { prompt_version: _, ...comparison } = cached
+  const { prompt_version: _, source_mode: __, source_signature: ___, ...comparison } = cached
   return comparison as ComparisonAnalysis
 }
 
-export async function upsertComparison(topicId: string, comparison: ComparisonAnalysis) {
+export async function upsertComparison(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+  comparison: ComparisonAnalysis,
+) {
   const supabase = getSupabaseAdmin()
   const { error } = await supabase.from('comparison_cache').upsert(
     {
@@ -672,6 +702,8 @@ export async function upsertComparison(topicId: string, comparison: ComparisonAn
       analysis: {
         ...comparison,
         prompt_version: AI_ANALYSIS_CACHE_VERSION,
+        source_mode: sourceMode,
+        source_signature: sourceSignature,
       },
       updated_at: new Date().toISOString(),
     },
@@ -680,19 +712,35 @@ export async function upsertComparison(topicId: string, comparison: ComparisonAn
   if (error) throw createMosaicError('SUPABASE_COMPARISON_UPSERT_FAILED', 'Could not cache comparison analysis.', error)
 }
 
-export async function getCachedNarrative(topicId: string): Promise<NarrativeAnalysis | null> {
+export async function getCachedNarrative(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+): Promise<NarrativeAnalysis | null> {
   const supabase = getSupabaseAdmin()
   const { data, error } = await supabase.from('narrative_cache').select('analysis').eq('topic_id', topicId).maybeSingle()
   if (error) throw createMosaicError('SUPABASE_NARRATIVE_SELECT_FAILED', 'Could not read cached narrative analysis.', error)
   const cached = data?.analysis
-  if (!cached || typeof cached !== 'object' || Array.isArray(cached) || cached.prompt_version !== AI_ANALYSIS_CACHE_VERSION) {
+  if (
+    !cached ||
+    typeof cached !== 'object' ||
+    Array.isArray(cached) ||
+    cached.prompt_version !== AI_ANALYSIS_CACHE_VERSION ||
+    cached.source_mode !== sourceMode ||
+    cached.source_signature !== sourceSignature
+  ) {
     return null
   }
-  const { prompt_version: _, ...narrative } = cached
+  const { prompt_version: _, source_mode: __, source_signature: ___, ...narrative } = cached
   return narrative as NarrativeAnalysis
 }
 
-export async function upsertNarrative(topicId: string, narrative: NarrativeAnalysis) {
+export async function upsertNarrative(
+  topicId: string,
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+  narrative: NarrativeAnalysis,
+) {
   const supabase = getSupabaseAdmin()
   const { error } = await supabase.from('narrative_cache').upsert(
     {
@@ -700,6 +748,8 @@ export async function upsertNarrative(topicId: string, narrative: NarrativeAnaly
       analysis: {
         ...narrative,
         prompt_version: AI_ANALYSIS_CACHE_VERSION,
+        source_mode: sourceMode,
+        source_signature: sourceSignature,
       },
       updated_at: new Date().toISOString(),
     },

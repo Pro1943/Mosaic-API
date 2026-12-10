@@ -437,6 +437,13 @@ function latestPublishedAt(articles: NormalizedArticle[]) {
 }
 
 export async function extractArticleClaims(articles: NormalizedArticle[]): Promise<ArticleExtraction[]> {
+  const maxArticleBodyChars = 16_000
+  const promptArticles = articles.map((article) => ({
+    ...article,
+    body: article.body.slice(0, maxArticleBodyChars),
+    body_truncated: article.body.length > maxArticleBodyChars,
+    content_type: article.content_type ?? 'snippet',
+  }))
   const schema = {
     type: Type.ARRAY,
     items: {
@@ -470,12 +477,13 @@ export async function extractArticleClaims(articles: NormalizedArticle[]): Promi
       'Extract a source-by-source evidence inventory from these articles for a later comparison.',
       'Capture every distinct material claim supported by each article. Preserve specific actors, actions, dates, quantities, causes, attributed statements, qualifications, uncertainty, and relevant context when provided.',
       'Keep separate propositions as separate claims. Include source-specific details and interpretations rather than reducing an article to its headline or one broad summary.',
+      'Each article is labeled with its outlet, publication date, and whether its content is full text or a short snippet. Treat snippets as limited evidence; do not infer that a detail was absent from the full report when only a snippet was supplied.',
       'Classify each claim as reported_fact, quoted_statement, interpretation, or framing. Preserve attribution in the claim text where relevant.',
       'Do not infer facts from omissions, combine separate sources, or add information that the article does not contain.',
       'When an article genuinely provides little relevant detail, return only the claims it supports; do not pad the extraction.',
       'Return only JSON matching the schema.',
       '',
-      JSON.stringify({ articles }),
+      JSON.stringify({ articles: promptArticles }),
     ].join('\n'),
     schema,
     articleExtractionListZod,

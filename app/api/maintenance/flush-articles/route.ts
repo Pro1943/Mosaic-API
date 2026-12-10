@@ -6,6 +6,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 const THIRTY_ONE_DAYS_MS = 31 * 24 * 60 * 60 * 1000
+const FULLTEXT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 function isAuthorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET
@@ -34,6 +35,18 @@ export async function POST(request: Request) {
   try {
     const supabase = getSupabaseAdmin()
     const cutoffDate = new Date(Date.now() - THIRTY_ONE_DAYS_MS).toISOString()
+    const fulltextCacheCutoff = new Date(Date.now() - FULLTEXT_CACHE_TTL_MS).toISOString()
+    const { count: prunedFulltextCount, error: fulltextCacheError } = await supabase
+      .from('fulltext_cache')
+      .delete({ count: 'exact' })
+      .lt('fetched_at', fulltextCacheCutoff)
+
+    if (fulltextCacheError) {
+      return NextResponse.json(
+        { flushed: false, reason: 'Could not prune fulltext_cache: ' + fulltextCacheError.message },
+        { status: 500 },
+      )
+    }
 
     // 1. Select only articles older than 31 days
     const { data: expiredArticles, error: selectError } = await supabase
@@ -54,6 +67,7 @@ export async function POST(request: Request) {
         flushed: false,
         reason: 'No articles older than 31 days found.',
         deletedCount: 0,
+        prunedFulltextCount: prunedFulltextCount ?? 0,
       })
     }
 
@@ -81,6 +95,7 @@ export async function POST(request: Request) {
       flushed: true,
       reason: `Successfully deleted ${expiredIds.length} articles older than 31 days and pruned orphaned topics.`,
       deletedCount: expiredIds.length,
+      prunedFulltextCount: prunedFulltextCount ?? 0,
     })
   } catch (error) {
     console.error('[API Error] /api/maintenance/flush-articles failed:', error)

@@ -28,8 +28,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ topi
       )
     }
 
-    const comparison = await getOrCreateComparison(topicId)
-    return NextResponse.json({ comparison })
+    const result = await getOrCreateComparison(topicId)
+    return NextResponse.json({ comparison: result.comparison, enrichmentMode: result.enrichmentMode })
   } catch (error) {
     console.error(`[API Error] /api/topics/${resolvedTopicId}/comparison failed:`, error)
     const mosaicError = toMosaicError(error, 'COMPARISON_FAILED')

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import {
   acquireIngestionLease,
   deleteInvalidTopics,
@@ -20,15 +21,21 @@ import {
   upsertNarrative,
   upsertHomepageCards,
 } from './db'
+import { enrichArticles } from './fulltext'
 import { createMosaicError } from './env'
 import { extractArticleClaims, generateHomepageCardForTopic, synthesizeComparison, writeNarrative } from './ai'
 import { fetchAllNews } from './news'
-import type { ComparisonAnalysis, HomeStory, NarrativeAnalysis, NormalizedArticle } from './types'
+import type { AnalysisSourceMode, ComparisonAnalysis, HomeStory, NarrativeAnalysis, NormalizedArticle } from './types'
 
 type TopicArticleRow = Awaited<ReturnType<typeof getArticlesForTopic>>[number]
+type AnalysisArticle = TopicArticleRow & { content_type?: 'full_text' | 'snippet' }
 
-const comparisonFlights = new Map<string, Promise<ComparisonAnalysis>>()
-const narrativeFlights = new Map<string, Promise<NarrativeAnalysis>>()
+export type EnrichmentMode = 'fulltext' | 'partial' | 'fallback' | 'disabled'
+export type ComparisonResult = { comparison: ComparisonAnalysis; enrichmentMode: EnrichmentMode; sourceSignature: string }
+export type NarrativeResult = { narrative: NarrativeAnalysis; enrichmentMode: EnrichmentMode }
+
+const comparisonFlights = new Map<string, Promise<ComparisonResult>>()
+const narrativeFlights = new Map<string, Promise<NarrativeResult>>()
 
 // ── Logging ────────────────────────────────────────────────────────────────────
 
@@ -286,7 +293,7 @@ export async function regenerateHomepageCards(limit = 3) {
 
 // ── Article page helpers ───────────────────────────────────────────────────────
 
-export async function getOrCreateComparison(topicId: string): Promise<ComparisonAnalysis> {
+export async function getOrCreateComparison(topicId: string): Promise<ComparisonResult> {
   const active = comparisonFlights.get(topicId)
   if (active) return active
 
@@ -295,20 +302,65 @@ export async function getOrCreateComparison(topicId: string): Promise<Comparison
   return work
 }
 
-async function createComparison(topicId: string): Promise<ComparisonAnalysis> {
-  const cached = await getCachedComparison(topicId)
-  if (cached && cached.claims.length > 0) return cached
+async function createComparison(topicId: string): Promise<ComparisonResult> {
+  const articles = await getArticlesForTopic(topicId)
+  if (articles.length < 2) {
+    throw createMosaicError('INSUFFICIENT_TOPIC_SOURCES', 'A comparison requires at least two source articles for this topic.', {
+      topicId,
+      articleCount: articles.length,
+    })
+  }
 
-  const extractions = await getOrCreateSourceClaims(topicId)
+  const enrichmentEnabled = process.env.FULLTEXT_ENRICHMENT?.trim().toLowerCase() !== 'false'
+  let enrichmentMode: EnrichmentMode = enrichmentEnabled ? 'fallback' : 'disabled'
+  let sourceMode: AnalysisSourceMode = 'snippets'
+  let analysisArticles: AnalysisArticle[] = articles.map((article) => ({ ...article, content_type: 'snippet' }))
+
+  if (enrichmentEnabled) {
+    const enrichmentResults = await enrichArticles(articles.map((article) => article.url))
+    const resultsByUrl = new Map(enrichmentResults.map((result) => [result.url, result]))
+    const enrichedSourceCount = new Set(
+      articles
+        .filter((article) => resultsByUrl.get(article.url)?.body)
+        .map((article) => article.source.trim().toLowerCase())
+        .filter(Boolean),
+    ).size
+
+    if (enrichedSourceCount >= 2) {
+      analysisArticles = articles.map((article) => {
+        const body = resultsByUrl.get(article.url)?.body
+        return body
+          ? { ...article, body, content_type: 'full_text' }
+          : { ...article, content_type: 'snippet' }
+      })
+      const hasSnippetFallback = analysisArticles.some((article) => article.content_type === 'snippet')
+      enrichmentMode = hasSnippetFallback ? 'partial' : 'fulltext'
+      sourceMode = hasSnippetFallback ? 'mixed' : 'fulltext'
+    }
+  }
+
+  const signatureArticles = analysisArticles.map((article) => ({
+    url: article.url,
+    source: article.source,
+    headline: article.headline,
+    published_at: article.published_at,
+    content_type: article.content_type,
+    body: article.body,
+  })).sort((left, right) => left.url.localeCompare(right.url))
+  const sourceSignature = createHash('sha256').update(JSON.stringify(signatureArticles)).digest('hex')
+  const cached = await getCachedComparison(topicId, sourceMode, sourceSignature)
+  if (cached && cached.claims.length > 0) return { comparison: cached, enrichmentMode, sourceSignature }
+
+  const extractions = await getOrCreateSourceClaims(topicId, analysisArticles, sourceMode, sourceSignature)
   const comparison = await synthesizeComparison(extractions)
   if (!comparison.claims.length) {
     throw createMosaicError('COMPARISON_EMPTY_CLAIMS', 'The comparison analysis produced no claims for this topic.', { topicId })
   }
-  await upsertComparison(topicId, comparison)
-  return comparison
+  await upsertComparison(topicId, sourceMode, sourceSignature, comparison)
+  return { comparison, enrichmentMode, sourceSignature }
 }
 
-export async function getOrCreateNarrative(topicId: string): Promise<NarrativeAnalysis> {
+export async function getOrCreateNarrative(topicId: string): Promise<NarrativeResult> {
   const active = narrativeFlights.get(topicId)
   if (active) return active
 
@@ -317,24 +369,31 @@ export async function getOrCreateNarrative(topicId: string): Promise<NarrativeAn
   return work
 }
 
-async function createNarrative(topicId: string): Promise<NarrativeAnalysis> {
-  const comparison = await getOrCreateComparison(topicId)
-  const cached = await getCachedNarrative(topicId)
-  if (cached && cached.sections.length > 0 && cached.differs_on.trim().toLowerCase() !== 'none') return cached
+async function createNarrative(topicId: string): Promise<NarrativeResult> {
+  const comparisonResult = await getOrCreateComparison(topicId)
+  const sourceMode = analysisSourceMode(comparisonResult.enrichmentMode)
+  const cached = await getCachedNarrative(topicId, sourceMode, comparisonResult.sourceSignature)
+  if (cached && cached.sections.length > 0 && cached.differs_on.trim().toLowerCase() !== 'none') {
+    return { narrative: cached, enrichmentMode: comparisonResult.enrichmentMode }
+  }
 
-  const narrative = await writeNarrative(comparison)
+  const narrative = await writeNarrative(comparisonResult.comparison)
   if (!narrative.sections.length || narrative.differs_on.trim().toLowerCase() === 'none') {
     throw createMosaicError('NARRATIVE_EMPTY_DIFFERENCES', 'The narrative analysis produced no usable differences for this topic.', { topicId })
   }
-  await upsertNarrative(topicId, narrative)
-  return narrative
+  await upsertNarrative(topicId, sourceMode, comparisonResult.sourceSignature, narrative)
+  return { narrative, enrichmentMode: comparisonResult.enrichmentMode }
 }
 
-async function getOrCreateSourceClaims(topicId: string) {
-  const cached = await getCachedExtractions(topicId)
+async function getOrCreateSourceClaims(
+  topicId: string,
+  articles: AnalysisArticle[],
+  sourceMode: AnalysisSourceMode,
+  sourceSignature: string,
+) {
+  const cached = await getCachedExtractions(topicId, sourceMode, sourceSignature)
   if (cached && cached.some((extraction) => extraction.claims.length > 0)) return cached
 
-  const articles = await getArticlesForTopic(topicId)
   if (articles.length < 2) {
     throw createMosaicError('INSUFFICIENT_TOPIC_SOURCES', 'A comparison requires at least two source articles for this topic.', {
       topicId,
@@ -351,13 +410,19 @@ async function getOrCreateSourceClaims(topicId: string) {
       headlines: articles.map((article) => article.headline),
     })
   }
-  await upsertExtractions(topicId, extractions)
+  await upsertExtractions(topicId, sourceMode, sourceSignature, extractions)
   return extractions
+}
+
+function analysisSourceMode(enrichmentMode: EnrichmentMode): AnalysisSourceMode {
+  if (enrichmentMode === 'fulltext') return 'fulltext'
+  if (enrichmentMode === 'partial') return 'mixed'
+  return 'snippets'
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────────
 
-function articleRowToNormalized(article: TopicArticleRow): NormalizedArticle {
+function articleRowToNormalized(article: AnalysisArticle): NormalizedArticle {
   return {
     provider: article.provider ?? 'unknown',
     source: article.source,
@@ -366,6 +431,7 @@ function articleRowToNormalized(article: TopicArticleRow): NormalizedArticle {
     published_at: article.published_at,
     body: article.body,
     url: article.url,
+    content_type: article.content_type,
   }
 }
 

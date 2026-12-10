@@ -46,6 +46,8 @@ News providers -> recent multi-source coverage -> topic clustering -> structured
 | Compare | Extracts claims, maps shared claims, and preserves source-specific differences |
 | Deliver | Caches compact story cards and serves the frontend through JSON endpoints |
 
+Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. FreeNewsAPI requires `FREE_NEWS_API_KEY`; its free plan currently allows 2 requests per second and 3,000 requests per month. Apply `supabase/migrations/004_fulltext_cache.sql` from the Mosaic web repository before deploying this API change.
+
 ## AI provider strategy
 
 Groq is the primary structured-generation provider. Requests rotate through up to three Groq keys and the configured content-generation models. If the Groq chain is unavailable, rate-limited, or fails validation, the API falls back to the configured Gemini chain.
@@ -109,6 +111,8 @@ Maintenance routes require `CRON_SECRET` in production.
   GNEWS_API_KEY=your-gnews-key
   NEWSDATA_API_KEY=your-newsdata-key
   CURRENTS_API_KEY=your-currents-key
+  FREE_NEWS_API_KEY=your-free-news-api-key
+  FULLTEXT_ENRICHMENT=true
   ```
 
   Never commit `.env` or service-role keys.

@@ -6,7 +6,10 @@ export type NormalizedArticle = {
   published_at: string | null
   body: string
   url: string
+  content_type?: 'full_text' | 'snippet'
 }
+
+export type AnalysisSourceMode = 'fulltext' | 'mixed' | 'snippets'
 
 export type SourcePreview = {
   name: string

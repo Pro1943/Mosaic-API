@@ -28,8 +28,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ topi
       )
     }
 
-    const narrative = await getOrCreateNarrative(topicId)
-    return NextResponse.json({ narrative })
+    const result = await getOrCreateNarrative(topicId)
+    return NextResponse.json({ narrative: result.narrative, enrichmentMode: result.enrichmentMode })
   } catch (error) {
     console.error(`[API Error] /api/topics/${resolvedTopicId}/narrative failed:`, error)
     const mosaicError = toMosaicError(error, 'NARRATIVE_FAILED')
