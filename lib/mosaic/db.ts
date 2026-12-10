@@ -39,6 +39,8 @@ type TopicRow = {
 type ArticleRow = {
   id: string
   provider: NormalizedArticle['provider']
+  provider_article_id: string | null
+  provider_original_url: string | null
   source: string
   headline: string
   author: string | null
@@ -164,6 +166,8 @@ export async function upsertArticlesAndTopics(articles: NormalizedArticle[]) {
     id: stableHash(article.url),
     category: 'world',
     provider: article.provider,
+    provider_article_id: article.provider_article_id ?? null,
+    provider_original_url: article.provider_original_url ?? null,
     source: article.source,
     headline: article.headline,
     author: article.author,
@@ -178,7 +182,7 @@ export async function upsertArticlesAndTopics(articles: NormalizedArticle[]) {
   const cutoff = new Date(Date.now() - RETENTION_NEWS_WINDOW_MS).toISOString()
   const { data: recentDbArticles } = await supabase
     .from('news_articles')
-    .select('provider, source, headline, author, published_at, body, url')
+    .select('provider, provider_article_id, provider_original_url, source, headline, author, published_at, body, url')
     .gte('published_at', cutoff)
     .limit(100)
 
@@ -188,6 +192,8 @@ export async function upsertArticlesAndTopics(articles: NormalizedArticle[]) {
     if (!combinedMap.has(row.url)) {
       combinedMap.set(row.url, {
         provider: row.provider ?? 'unknown',
+        provider_article_id: row.provider_article_id,
+        provider_original_url: row.provider_original_url,
         source: row.source,
         headline: row.headline,
         author: row.author,
@@ -386,14 +392,21 @@ function isValidCluster(articles: NormalizedArticle[] | ArticleRow[]) {
   return uniqueSources.size >= 2
 }
 
-function isNewsLikeArticle(article: Pick<NormalizedArticle, 'headline' | 'url' | 'body'>) {
+function isNewsLikeArticle(article: Pick<NormalizedArticle, 'headline' | 'url' | 'body' | 'provider' | 'provider_article_id'>) {
   if (!article.headline || !article.url || !article.body) return false
 
   let url: URL
-  try {
-    url = new URL(article.url)
-  } catch {
-    return false
+  const isFreeNewsRedirect = article.provider === 'freenewsapi' &&
+    Boolean(article.provider_article_id) &&
+    article.url === `/api/sources/freenewsapi/${article.provider_article_id}`
+  if (isFreeNewsRedirect) {
+    url = new URL(article.url, 'https://mosaic.invalid')
+  } else {
+    try {
+      url = new URL(article.url)
+    } catch {
+      return false
+    }
   }
 
   const host = url.hostname.toLowerCase()
@@ -574,7 +587,7 @@ export async function getArticlesForTopic(topicId: string): Promise<ArticleRow[]
   const supabase = getSupabaseAdmin()
   const { data, error } = await supabase
     .from('topic_articles')
-    .select('news_articles(id, source, headline, author, published_at, body, url)')
+    .select('news_articles(id, provider, provider_article_id, provider_original_url, source, headline, author, published_at, body, url)')
     .eq('topic_id', topicId)
 
   if (error) throw createMosaicError('SUPABASE_TOPIC_ARTICLES_FAILED', 'Could not read source articles for this topic.', error)

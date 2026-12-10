@@ -46,9 +46,9 @@ News providers -> recent multi-source coverage -> topic clustering -> structured
 | Compare | Extracts claims, maps shared claims, and preserves source-specific differences |
 | Deliver | Caches compact story cards and serves the frontend through JSON endpoints |
 
-FreeNewsAPI contributes up to 20 recent English articles per ingestion run, using the original publisher URL and outlet name. It shares a database-backed limit of 2 requests per second with click-time enrichment. FreeNewsAPI requires `FREE_NEWS_API_KEY`; its free plan allows 3,000 requests per month.
+FreeNewsAPI contributes the recent English world-news headlines returned by `/v1/news` per ingestion run. The API stores each article UUID and resolves the original publisher URL and full text lazily through `/v1/details` when a source is opened or enriched. API requests use the documented `x-api-key` header and share a database-backed limit of 2 requests per second. Set `FREE_NEWS_API_KEY` to the key from FreeNewsAPI.
 
-Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. Apply `supabase/migrations/004_fulltext_cache.sql` and `supabase/migrations/005_freenewsapi_provider.sql` from the Mosaic web repository before deploying this API change.
+Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI for indexed FreeNewsAPI UUIDs. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. Apply `supabase/migrations/004_fulltext_cache.sql`, `supabase/migrations/005_freenewsapi_provider.sql`, and `supabase/migrations/006_freenewsapi_article_ids.sql` from the Mosaic web repository before deploying this API change.
 
 ## AI provider strategy
 
@@ -68,6 +68,7 @@ Every generated response is validated before it is cached. Source-overlap is cal
 | `GET /api/topics/:topicId` | Story metadata and source list |
 | `GET /api/topics/:topicId/comparison` | Structured source comparison |
 | `GET /api/topics/:topicId/narrative` | Reader-facing synthesis |
+| `GET /api/sources/freenewsapi/:uuid` | Resolve a FreeNewsAPI UUID to the publisher article |
 
 Maintenance routes require `CRON_SECRET` in production.
 

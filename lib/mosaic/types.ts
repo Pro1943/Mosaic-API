@@ -6,6 +6,8 @@ export type NormalizedArticle = {
   published_at: string | null
   body: string
   url: string
+  provider_article_id?: string | null
+  provider_original_url?: string | null
   content_type?: 'full_text' | 'snippet'
 }
 

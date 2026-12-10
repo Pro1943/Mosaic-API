@@ -1,5 +1,6 @@
 import { getOptionalEnv } from './env'
 import { getSupabaseAdmin } from './supabase'
+import type { NormalizedArticle } from './types'
 
 export type EnrichResult = {
   url: string
@@ -7,10 +8,11 @@ export type EnrichResult = {
   source: 'cache' | 'freenewsapi' | 'failed'
 }
 
-const FREE_NEWS_API_URL = 'https://freenewsapi.ai/v1/article'
+const FREE_NEWS_API_BASE_URL = 'https://api.freenewsapi.io/v1'
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const RATE_LIMITER_TIMEOUT_MS = 2_000
 const REQUEST_TIMEOUT_MS = 5_000
+const ARTICLE_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function logFailure(url: string, reason: string) {
   let safeUrl = url
@@ -79,33 +81,92 @@ export async function requestFreeNewsApi(endpoint: URL): Promise<Response> {
 
   return fetch(endpoint, {
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      'x-api-key': apiKey,
       'User-Agent': 'MosaicNewsComparison/0.1',
     },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
 }
 
-async function enrichOne(url: string): Promise<EnrichResult> {
+function normalizeOriginalUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+async function getStoredArticleDetails(uuid: string) {
+  const { data, error } = await getSupabaseAdmin()
+    .from('news_articles')
+    .select('url, provider_original_url')
+    .eq('provider', 'freenewsapi')
+    .eq('provider_article_id', uuid)
+    .maybeSingle()
+
+  if (error) throw new Error(`Could not read FreeNewsAPI article metadata: ${error.message}`)
+  return data
+}
+
+async function storeOriginalUrl(uuid: string, originalUrl: string): Promise<void> {
+  const { error } = await getSupabaseAdmin()
+    .from('news_articles')
+    .update({ provider_original_url: originalUrl })
+    .eq('provider', 'freenewsapi')
+    .eq('provider_article_id', uuid)
+
+  if (error) logFailure(uuid, `Could not cache publisher URL: ${error.message}`)
+}
+
+export async function getFreeNewsArticleDetails(uuid: string): Promise<{ body: string | null; originalUrl: string | null } | null> {
+  if (!ARTICLE_UUID_PATTERN.test(uuid)) throw new Error('Invalid FreeNewsAPI article UUID')
+
+  const article = await getStoredArticleDetails(uuid)
+  if (!article) return null
+
+  const cachedBody = await getCachedBody(article.url)
+  const cachedOriginalUrl = normalizeOriginalUrl(article.provider_original_url)
+  if (cachedBody && cachedOriginalUrl) {
+    return { body: cachedBody, originalUrl: cachedOriginalUrl }
+  }
+
+  const endpoint = new URL(`${FREE_NEWS_API_BASE_URL}/details`)
+  endpoint.searchParams.set('uuid', uuid)
+  const response = await requestFreeNewsApi(endpoint)
+  if (!response.ok) throw new Error(`FreeNewsAPI returned HTTP ${response.status}`)
+
+  const payload: unknown = await response.json()
+  const data = payload && typeof payload === 'object' && 'data' in payload
+    ? payload.data
+    : null
+  const body = data && typeof data === 'object' && 'body' in data && typeof data.body === 'string'
+    ? data.body.trim()
+    : ''
+  const originalUrl = data && typeof data === 'object' && 'original_url' in data
+    ? normalizeOriginalUrl(data.original_url)
+    : null
+
+  if (body) await cacheBody(article.url, body)
+  if (originalUrl) await storeOriginalUrl(uuid, originalUrl)
+  return { body: body || cachedBody, originalUrl: originalUrl || cachedOriginalUrl }
+}
+
+async function enrichOne(article: Pick<NormalizedArticle, 'provider' | 'provider_article_id' | 'url'>): Promise<EnrichResult> {
+  const { url } = article
+  if (article.provider !== 'freenewsapi' || !article.provider_article_id) {
+    return { url, body: null, source: 'failed' }
+  }
+
   const cachedBody = await getCachedBody(url)
   if (cachedBody) return { url, body: cachedBody, source: 'cache' }
 
   try {
-    const endpoint = new URL(FREE_NEWS_API_URL)
-    endpoint.searchParams.set('url', url)
-    endpoint.searchParams.set('full_text', 'true')
-
-    const response = await requestFreeNewsApi(endpoint)
-    if (!response.ok) throw new Error(`FreeNewsAPI returned HTTP ${response.status}`)
-
-    const payload: unknown = await response.json()
-    const body = payload && typeof payload === 'object' && 'text' in payload && typeof payload.text === 'string'
-      ? payload.text.trim()
-      : ''
-    if (!body) throw new Error('FreeNewsAPI returned an empty article body')
-
-    await cacheBody(url, body)
-    return { url, body, source: 'freenewsapi' }
+    const details = await getFreeNewsArticleDetails(article.provider_article_id)
+    if (!details?.body) throw new Error('FreeNewsAPI returned an empty article body')
+    return { url, body: details.body, source: 'freenewsapi' }
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown FreeNewsAPI error'
     logFailure(url, reason)
@@ -113,9 +174,7 @@ async function enrichOne(url: string): Promise<EnrichResult> {
   }
 }
 
-export async function enrichArticles(urls: string[]): Promise<EnrichResult[]> {
-  const uniqueUrls = [...new Set(urls)]
-  const results = await Promise.all(uniqueUrls.map((url) => enrichOne(url)))
-  const resultByUrl = new Map(results.map((result) => [result.url, result]))
-  return urls.map((url) => resultByUrl.get(url) ?? { url, body: null, source: 'failed' })
+export async function enrichArticles(articles: Array<Pick<NormalizedArticle, 'provider' | 'provider_article_id' | 'url'>>): Promise<EnrichResult[]> {
+  const uniqueArticles = Array.from(new Map(articles.map((article) => [article.url, article])).values())
+  return Promise.all(uniqueArticles.map((article) => enrichOne(article)))
 }

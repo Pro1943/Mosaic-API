@@ -21,6 +21,7 @@ type ProviderResult = {
 
 const USER_AGENT = 'MosaicNewsComparison/0.1'
 const GENERAL_QUERY = 'world'
+const ARTICLE_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function asText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -116,40 +117,36 @@ export async function fetchCurrents(): Promise<ProviderResult> {
 }
 
 export async function fetchFreeNews(): Promise<ProviderResult> {
-  const endpoint = new URL('https://freenewsapi.ai/v1/search')
-  endpoint.searchParams.set('date', '7d')
-  endpoint.searchParams.set('lang', 'en')
-  endpoint.searchParams.set('sort', 'date')
-  endpoint.searchParams.set('size', '20')
-  log('FreeNewsAPI → fetching recent English articles')
+  const endpoint = new URL('https://api.freenewsapi.io/v1/news')
+  endpoint.searchParams.set('language', 'en')
+  endpoint.searchParams.set('topic', 'world')
+  endpoint.searchParams.set('order_by', 'recent')
+  log('FreeNewsAPI → fetching recent English headlines')
   const t0 = Date.now()
 
   const response = await requestFreeNewsApi(endpoint)
   if (!response.ok) throw new Error(`HTTP_${response.status}`)
 
-  const data = await response.json() as { results?: unknown }
-  const results = Array.isArray(data.results) ? data.results as Record<string, unknown>[] : []
+  const data = await response.json() as { data?: unknown }
+  const results = Array.isArray(data.data) ? data.data as Record<string, unknown>[] : []
   const normalized = results
     .map((item) => {
-      const url = asText(item.url)
-      let host = ''
-      try {
-        host = new URL(url).hostname
-      } catch {
-        host = ''
-      }
+      const providerArticleId = asText(item.uuid)
+      const headline = asText(item.title)
+      if (!ARTICLE_UUID_PATTERN.test(providerArticleId) || !headline) return null
 
       return {
         provider: 'freenewsapi' as const,
-        source: asText(item.sitename) || asText(item.host) || host || 'FreeNewsAPI',
-        headline: asText(item.title),
-        author: asText(item.author) || null,
+        source: asText(item.publisher) || 'FreeNewsAPI',
+        headline,
+        author: null,
         published_at: asText(item.published_at) || null,
-        body: normalizeBody(item.description),
-        url,
+        body: headline,
+        url: `/api/sources/freenewsapi/${providerArticleId}`,
+        provider_article_id: providerArticleId,
       }
     })
-    .filter((article) => article.headline && article.url && article.body)
+    .filter((article): article is NonNullable<typeof article> => article !== null)
 
   log(`FreeNewsAPI → ${normalized.length} articles in ${Date.now() - t0}ms`)
   return { provider: 'freenewsapi', articles: normalized }
@@ -189,7 +186,7 @@ export function dedupeArticles(articles: NormalizedArticle[]) {
     const urlKey = article.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase()
     const normalizedHeadline = article.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
     const headlineKey = article.provider === 'freenewsapi'
-      ? `freenewsapi:${sourceHost(article.url)}:${normalizedHeadline}`
+      ? `freenewsapi:${sourceHost(article.url) || article.source.toLowerCase().trim()}:${normalizedHeadline}`
       : `aggregators:${normalizedHeadline}`
     const existing = seenByUrl.get(urlKey) ?? seenByHeadline.get(headlineKey)
 
@@ -198,7 +195,7 @@ export function dedupeArticles(articles: NormalizedArticle[]) {
         const oldUrlKey = existing.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase()
         const oldNormalizedHeadline = existing.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
         const oldHeadlineKey = existing.provider === 'freenewsapi'
-          ? `freenewsapi:${sourceHost(existing.url)}:${oldNormalizedHeadline}`
+          ? `freenewsapi:${sourceHost(existing.url) || existing.source.toLowerCase().trim()}:${oldNormalizedHeadline}`
           : `aggregators:${oldNormalizedHeadline}`
         seenByUrl.delete(oldUrlKey)
         seenByHeadline.delete(oldHeadlineKey)

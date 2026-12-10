@@ -169,7 +169,7 @@ export async function refreshSegment(segment: 'initial' | 'rest' | 'all' = 'init
       await deleteOldStories(3)
 
       if (segment === 'initial' || segment === 'all') {
-        log(segment, 'Fetching all 3 news providers in parallel')
+        log(segment, 'Fetching all 4 news providers in parallel')
         const t0 = Date.now()
         const result = await fetchAllNews().catch((err) => {
           logErr(segment, 'All provider fetches failed', err)
@@ -317,7 +317,11 @@ async function createComparison(topicId: string): Promise<ComparisonResult> {
   let analysisArticles: AnalysisArticle[] = articles.map((article) => ({ ...article, content_type: 'snippet' }))
 
   if (enrichmentEnabled) {
-    const enrichmentResults = await enrichArticles(articles.map((article) => article.url))
+    const enrichmentResults = await enrichArticles(articles.map((article) => ({
+      provider: article.provider,
+      provider_article_id: article.provider_article_id,
+      url: article.url,
+    })))
     const resultsByUrl = new Map(enrichmentResults.map((result) => [result.url, result]))
     const enrichedSourceCount = new Set(
       articles
@@ -461,6 +465,8 @@ function articleRowToNormalized(article: AnalysisArticle): NormalizedArticle {
     published_at: article.published_at,
     body: article.body,
     url: article.url,
+    provider_article_id: article.provider_article_id,
+    provider_original_url: article.provider_original_url,
     content_type: article.content_type,
   }
 }
