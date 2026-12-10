@@ -63,7 +63,10 @@ async function cacheBody(url: string, body: string): Promise<void> {
   }
 }
 
-async function fetchAtProviderRate(url: string, apiKey: string): Promise<Response> {
+export async function requestFreeNewsApi(endpoint: URL): Promise<Response> {
+  const apiKey = getOptionalEnv('FREE_NEWS_API_KEY')
+  if (!apiKey) throw new Error('FREE_NEWS_API_KEY is not configured')
+
   const { data: requestSlot, error } = await getSupabaseAdmin()
     .rpc('reserve_fulltext_request_slot')
     .abortSignal(AbortSignal.timeout(RATE_LIMITER_TIMEOUT_MS))
@@ -74,12 +77,11 @@ async function fetchAtProviderRate(url: string, apiKey: string): Promise<Respons
   const waitMs = Math.max(0, requestAt - Date.now())
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs))
 
-  const endpoint = new URL(FREE_NEWS_API_URL)
-  endpoint.searchParams.set('url', url)
-  endpoint.searchParams.set('full_text', 'true')
-
   return fetch(endpoint, {
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'User-Agent': 'MosaicNewsComparison/0.1',
+    },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
 }
@@ -88,14 +90,12 @@ async function enrichOne(url: string): Promise<EnrichResult> {
   const cachedBody = await getCachedBody(url)
   if (cachedBody) return { url, body: cachedBody, source: 'cache' }
 
-  const apiKey = getOptionalEnv('FREE_NEWS_API_KEY')
-  if (!apiKey) {
-    logFailure(url, 'FREE_NEWS_API_KEY is not configured')
-    return { url, body: null, source: 'failed' }
-  }
-
   try {
-    const response = await fetchAtProviderRate(url, apiKey)
+    const endpoint = new URL(FREE_NEWS_API_URL)
+    endpoint.searchParams.set('url', url)
+    endpoint.searchParams.set('full_text', 'true')
+
+    const response = await requestFreeNewsApi(endpoint)
     if (!response.ok) throw new Error(`FreeNewsAPI returned HTTP ${response.status}`)
 
     const payload: unknown = await response.json()

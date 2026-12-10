@@ -1,4 +1,5 @@
 import { createMosaicError, getEnv } from './env'
+import { requestFreeNewsApi } from './fulltext'
 import type { NormalizedArticle } from './types'
 
 // ── Logging ──────────────────────────────────────────────────────────────────
@@ -114,12 +115,52 @@ export async function fetchCurrents(): Promise<ProviderResult> {
   return { provider: 'currents', articles: normalized }
 }
 
-export async function fetchAllNews() {
-  log('fetchAllNews → launching all 3 providers in parallel')
+export async function fetchFreeNews(): Promise<ProviderResult> {
+  const endpoint = new URL('https://freenewsapi.ai/v1/search')
+  endpoint.searchParams.set('date', '7d')
+  endpoint.searchParams.set('lang', 'en')
+  endpoint.searchParams.set('sort', 'date')
+  endpoint.searchParams.set('size', '20')
+  log('FreeNewsAPI → fetching recent English articles')
   const t0 = Date.now()
-  const providers = await Promise.allSettled([fetchGNews(), fetchNewsData(), fetchCurrents()])
+
+  const response = await requestFreeNewsApi(endpoint)
+  if (!response.ok) throw new Error(`HTTP_${response.status}`)
+
+  const data = await response.json() as { results?: unknown }
+  const results = Array.isArray(data.results) ? data.results as Record<string, unknown>[] : []
+  const normalized = results
+    .map((item) => {
+      const url = asText(item.url)
+      let host = ''
+      try {
+        host = new URL(url).hostname
+      } catch {
+        host = ''
+      }
+
+      return {
+        provider: 'freenewsapi' as const,
+        source: asText(item.sitename) || asText(item.host) || host || 'FreeNewsAPI',
+        headline: asText(item.title),
+        author: asText(item.author) || null,
+        published_at: asText(item.published_at) || null,
+        body: normalizeBody(item.description),
+        url,
+      }
+    })
+    .filter((article) => article.headline && article.url && article.body)
+
+  log(`FreeNewsAPI → ${normalized.length} articles in ${Date.now() - t0}ms`)
+  return { provider: 'freenewsapi', articles: normalized }
+}
+
+export async function fetchAllNews() {
+  log('fetchAllNews → launching all 4 providers in parallel')
+  const t0 = Date.now()
+  const providers = await Promise.allSettled([fetchGNews(), fetchNewsData(), fetchCurrents(), fetchFreeNews()])
   const results = providers.map((result, index): ProviderResult => {
-    const provider = ['gnews', 'newsdata', 'currents'][index]
+    const provider = ['gnews', 'newsdata', 'currents', 'freenewsapi'][index]
     if (result.status === 'fulfilled') return result.value
     const errMsg = result.reason instanceof Error ? result.reason.message : String(result.reason)
     logErr(`Provider "${provider}" failed: ${errMsg}`)
@@ -134,7 +175,7 @@ export async function fetchAllNews() {
   log(`fetchAllNews → ${rawArticles.length} raw → ${articles.length} deduplicated in ${Date.now() - t0}ms`, { succeeded, failed: failed.map(f => f.provider) })
 
   if (!articles.length) {
-    throw createMosaicError('NEWS_ALL_PROVIDERS_FAILED', 'No news articles were fetched from GNews.io, NewsData.io, or Currents News.', { failed })
+    throw createMosaicError('NEWS_ALL_PROVIDERS_FAILED', 'No news articles were fetched from the configured news providers.', { failed })
   }
 
   return { articles, succeeded, failed }
@@ -146,13 +187,19 @@ export function dedupeArticles(articles: NormalizedArticle[]) {
 
   for (const article of articles) {
     const urlKey = article.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase()
-    const headlineKey = article.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
+    const normalizedHeadline = article.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
+    const headlineKey = article.provider === 'freenewsapi'
+      ? `freenewsapi:${sourceHost(article.url)}:${normalizedHeadline}`
+      : `aggregators:${normalizedHeadline}`
     const existing = seenByUrl.get(urlKey) ?? seenByHeadline.get(headlineKey)
 
     if (!existing || article.body.length > existing.body.length) {
       if (existing) {
         const oldUrlKey = existing.url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase()
-        const oldHeadlineKey = existing.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
+        const oldNormalizedHeadline = existing.headline.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 90)
+        const oldHeadlineKey = existing.provider === 'freenewsapi'
+          ? `freenewsapi:${sourceHost(existing.url)}:${oldNormalizedHeadline}`
+          : `aggregators:${oldNormalizedHeadline}`
         seenByUrl.delete(oldUrlKey)
         seenByHeadline.delete(oldHeadlineKey)
       }
@@ -162,4 +209,12 @@ export function dedupeArticles(articles: NormalizedArticle[]) {
   }
 
   return Array.from(new Set(seenByUrl.values()))
+}
+
+function sourceHost(url: string) {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return ''
+  }
 }

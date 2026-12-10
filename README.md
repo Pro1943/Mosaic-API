@@ -40,13 +40,15 @@ News providers -> recent multi-source coverage -> topic clustering -> structured
 
 | Stage | Responsibility |
 | --- | --- |
-| Gather | Fetches coverage from GNews, NewsData, and Currents News |
+| Gather | Fetches coverage from GNews, NewsData, Currents News, and FreeNewsAPI |
 | Filter | Retains timely, news-like articles and removes stale coverage after three days |
 | Group | Clusters related reporting and requires at least two distinct reporting sources |
 | Compare | Extracts claims, maps shared claims, and preserves source-specific differences |
 | Deliver | Caches compact story cards and serves the frontend through JSON endpoints |
 
-Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. FreeNewsAPI requires `FREE_NEWS_API_KEY`; its free plan currently allows 2 requests per second and 3,000 requests per month. Apply `supabase/migrations/004_fulltext_cache.sql` from the Mosaic web repository before deploying this API change.
+FreeNewsAPI contributes up to 20 recent English articles per ingestion run, using the original publisher URL and outlet name. It shares a database-backed limit of 2 requests per second with click-time enrichment. FreeNewsAPI requires `FREE_NEWS_API_KEY`; its free plan allows 3,000 requests per month.
+
+Full-text enrichment runs only when a story is opened. It checks the Supabase `fulltext_cache`, then requests article text from FreeNewsAPI. If fewer than two distinct outlets can be enriched, comparison falls back to the existing provider summaries. Set `FULLTEXT_ENRICHMENT=false` to disable enrichment. Apply `supabase/migrations/004_fulltext_cache.sql` and `supabase/migrations/005_freenewsapi_provider.sql` from the Mosaic web repository before deploying this API change.
 
 ## AI provider strategy
 

@@ -1,5 +1,5 @@
 export type NormalizedArticle = {
-  provider: 'gnews' | 'newsdata' | 'currents' | 'unknown'
+  provider: 'gnews' | 'newsdata' | 'currents' | 'freenewsapi' | 'unknown'
   source: string
   headline: string
   author: string | null

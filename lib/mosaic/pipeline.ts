@@ -377,9 +377,22 @@ async function createNarrative(topicId: string): Promise<NarrativeResult> {
     return { narrative: cached, enrichmentMode: comparisonResult.enrichmentMode }
   }
 
-  const narrative = await writeNarrative(comparisonResult.comparison)
-  if (!narrative.sections.length || narrative.differs_on.trim().toLowerCase() === 'none') {
-    throw createMosaicError('NARRATIVE_EMPTY_DIFFERENCES', 'The narrative analysis produced no usable differences for this topic.', { topicId })
+  let narrative = await writeNarrative(comparisonResult.comparison)
+  if (!narrative.sections.some((section) => section.label.trim() && section.body.trim())) {
+    const overallNote = comparisonResult.comparison.overall_note.trim()
+    if (!overallNote) {
+      throw createMosaicError('NARRATIVE_EMPTY_DIFFERENCES', 'The narrative analysis produced no usable content for this topic.', { topicId })
+    }
+    narrative = {
+      ...narrative,
+      opening_paragraph: narrative.opening_paragraph.trim() || overallNote,
+      sections: [{ label: 'Available reporting', body: overallNote }],
+      conclusion: narrative.conclusion.trim() || 'The available source material does not support further comparison.',
+      differs_on: narrative.differs_on.trim() || 'The available source material does not establish a material difference.',
+    }
+  }
+  if (!narrative.differs_on.trim() || narrative.differs_on.trim().toLowerCase() === 'none') {
+    narrative = { ...narrative, differs_on: 'No material difference is established by the available source material.' }
   }
   await upsertNarrative(topicId, sourceMode, comparisonResult.sourceSignature, narrative)
   return { narrative, enrichmentMode: comparisonResult.enrichmentMode }
@@ -401,7 +414,24 @@ async function getOrCreateSourceClaims(
     })
   }
 
-  const extractions = await extractArticleClaims(articles.map(articleRowToNormalized))
+  let extractions = await extractArticleClaims(articles.map(articleRowToNormalized))
+  if (!extractions.some((extraction) => extraction.claims.length > 0)) {
+    console.warn(`[Pipeline] AI returned no claims for topic "${topicId}"; using supplied source text as framing evidence.`)
+    extractions = articles.map((article) => {
+      const availableText = [article.headline, article.body.trim()]
+        .filter(Boolean)
+        .join(' — ')
+        .slice(0, 1_600)
+      const contentLabel = article.content_type === 'full_text' ? 'full text' : 'headline and summary'
+      return {
+        source: article.source,
+        url: article.url,
+        headline: article.headline,
+        claims: [{ claim: `Available ${contentLabel}: ${availableText}`, type: 'framing' as const }],
+      }
+    })
+  }
+
   if (!extractions.some((extraction) => extraction.claims.length > 0)) {
     throw createMosaicError('SOURCE_CLAIMS_EMPTY', 'No source claims were extracted for this topic.', {
       topicId,
