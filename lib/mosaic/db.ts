@@ -17,6 +17,29 @@ export const FRESH_NEWS_WINDOW_MS = 24 * 60 * 60 * 1000
 export const RETENTION_NEWS_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
 const ONE_HOUR_MS = FRESHNESS_THRESHOLD_MS
 const AI_ANALYSIS_CACHE_VERSION = 3
+const LIVE_STATS_CACHE_TTL_MS = 5 * 60 * 1000
+const LIVE_STATS_PAGE_SIZE = 500
+
+export type LiveStatsDatabaseCounts = {
+  stories: number
+  outlets: number
+  articles: number
+  claims: number
+  generatedAt: string
+}
+
+type CachedLiveStats = {
+  expiresAt: number
+  counts: LiveStatsDatabaseCounts
+}
+
+type TopicArticleSourceRow = {
+  topic_id: string
+  news_articles: { source: string } | { source: string }[] | null
+}
+
+let liveStatsCache: CachedLiveStats | null = null
+let liveStatsRequest: Promise<LiveStatsDatabaseCounts> | null = null
 
 // ── Logging ──────────────────────────────────────────────────────────────────
 function ts() { return new Date().toISOString().slice(11, 23) }
@@ -27,6 +50,93 @@ function log(msg: string, extra?: unknown) {
 }
 function logErr(msg: string, err?: unknown) {
   console.error(`[DB][${ts()}] ERROR: ${msg}`, err ?? '')
+}
+
+export async function getLiveStatsDatabaseCounts(): Promise<LiveStatsDatabaseCounts> {
+  if (liveStatsCache && liveStatsCache.expiresAt > Date.now()) {
+    return liveStatsCache.counts
+  }
+  if (liveStatsRequest) return liveStatsRequest
+
+  const request = (async () => {
+    const supabase = getSupabaseAdmin()
+    const [
+      { count: articleCount, error: articleCountError },
+      sourceRows,
+      topicArticleRows,
+      comparisonRows,
+    ] = await Promise.all([
+      supabase.from('news_articles').select('id', { count: 'exact', head: true }),
+      fetchAllLiveStatRows<{ source: string }>((from, to) =>
+        supabase.from('news_articles').select('source').range(from, to),
+      ),
+      fetchAllLiveStatRows<TopicArticleSourceRow>((from, to) =>
+        supabase.from('topic_articles').select('topic_id, news_articles!inner(source)').range(from, to),
+      ),
+      fetchAllLiveStatRows<{ claims: unknown }>((from, to) =>
+        supabase.from('comparison_cache').select('claims:analysis->claims').range(from, to),
+      ),
+    ])
+
+    if (articleCountError) {
+      throw createMosaicError('SUPABASE_STATS_ARTICLES_FAILED', 'Could not count stored articles.', articleCountError)
+    }
+
+    const outlets = new Set<string>()
+    for (const row of sourceRows) {
+      const source = row.source.trim().toLowerCase()
+      if (source) outlets.add(source)
+    }
+
+    const sourcesByTopic = new Map<string, Set<string>>()
+    for (const row of topicArticleRows) {
+      const linkedArticles = Array.isArray(row.news_articles) ? row.news_articles : [row.news_articles]
+      for (const article of linkedArticles) {
+        if (!article) continue
+        const source = article.source.trim().toLowerCase()
+        if (!source) continue
+        const sources = sourcesByTopic.get(row.topic_id) ?? new Set<string>()
+        sources.add(source)
+        sourcesByTopic.set(row.topic_id, sources)
+      }
+    }
+
+    const claims = comparisonRows.reduce((total, row) =>
+      total + (Array.isArray(row.claims) ? row.claims.length : 0), 0)
+    const counts: LiveStatsDatabaseCounts = {
+      stories: [...sourcesByTopic.values()].filter((sources) => sources.size >= 2).length,
+      outlets: outlets.size,
+      articles: articleCount ?? 0,
+      claims,
+      generatedAt: new Date().toISOString(),
+    }
+    liveStatsCache = { counts, expiresAt: Date.now() + LIVE_STATS_CACHE_TTL_MS }
+    return counts
+  })()
+  liveStatsRequest = request
+
+  try {
+    return await request
+  } finally {
+    if (liveStatsRequest === request) liveStatsRequest = null
+  }
+}
+
+async function fetchAllLiveStatRows<T>(
+  queryPage: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+): Promise<T[]> {
+  const rows: T[] = []
+  for (let from = 0; ; from += LIVE_STATS_PAGE_SIZE) {
+    const { data, error } = await queryPage(from, from + LIVE_STATS_PAGE_SIZE - 1)
+    if (error) {
+      throw createMosaicError('SUPABASE_STATS_QUERY_FAILED', 'Could not read live statistics from Supabase.', error)
+    }
+    if (!Array.isArray(data)) {
+      throw createMosaicError('SUPABASE_STATS_QUERY_INVALID', 'Supabase returned an invalid live statistics result.')
+    }
+    rows.push(...data as T[])
+    if (data.length < LIVE_STATS_PAGE_SIZE) return rows
+  }
 }
 
 type TopicRow = {

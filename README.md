@@ -95,6 +95,7 @@ The feed endpoints serve cached stories first. When the feed is missing or stale
 | --- | --- |
 | `GET /health` | Process health check. |
 | `GET /api/ready` | Database readiness check; returns `503` when unavailable. |
+| `GET /api/stats` | Read cached aggregate counts for stories, outlets, articles, claims, and configured news providers. |
 | `GET /api/home?segment=initial\|rest\|all` | Read the story feed and trigger refresh when needed. |
 | `GET /api/home/status` | Read feed freshness and refresh status. |
 | `GET /api/home/more?offset=0` | Read the next cached feed page. |
