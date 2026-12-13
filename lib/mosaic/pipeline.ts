@@ -166,7 +166,7 @@ export async function refreshSegment(segment: 'initial' | 'rest' | 'all' = 'init
 
     if (stale) {
       log('refreshSegment', 'Data is stale or cache is empty — running cleanup and fetch')
-      await deleteOldStories(3)
+      await deleteOldStories()
 
       if (segment === 'initial' || segment === 'all') {
         log(segment, 'Fetching all 4 news providers in parallel')

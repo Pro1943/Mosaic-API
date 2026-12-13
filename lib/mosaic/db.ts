@@ -13,8 +13,7 @@ import type {
 import { createMosaicError } from './env'
 
 export const FRESHNESS_THRESHOLD_MS = 60 * 60 * 1000
-export const FRESH_NEWS_WINDOW_MS = 24 * 60 * 60 * 1000
-export const RETENTION_NEWS_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
+export const RETENTION_NEWS_WINDOW_MS = 5 * 24 * 60 * 60 * 1000
 const ONE_HOUR_MS = FRESHNESS_THRESHOLD_MS
 const AI_ANALYSIS_CACHE_VERSION = 3
 const LIVE_STATS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -616,10 +615,6 @@ export async function getHomeStories(limit = 3, offset = 0): Promise<HomeStory[]
 }
 
 export async function getPreferredHomeStories(limit = 3, offset = 0): Promise<HomeStory[]> {
-  const freshStories = await queryHomeStories(1, 0, new Date(Date.now() - FRESH_NEWS_WINDOW_MS).toISOString())
-  if (freshStories.length > 0) {
-    return queryHomeStories(limit, offset, new Date(Date.now() - FRESH_NEWS_WINDOW_MS).toISOString())
-  }
   return queryHomeStories(limit, offset, new Date(Date.now() - RETENTION_NEWS_WINDOW_MS).toISOString())
 }
 
@@ -644,9 +639,9 @@ async function queryHomeStories(limit: number, offset: number, publishedSince?: 
   return (data ?? []) as HomeStory[]
 }
 
-export async function deleteOldStories(days = 3) {
+export async function deleteOldStories() {
   const supabase = getSupabaseAdmin()
-  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+  const cutoff = new Date(Date.now() - RETENTION_NEWS_WINDOW_MS).toISOString()
   await supabase.from('homepage_story_cache').delete().lt('latest_published_at', cutoff)
   await supabase.from('topics').delete().lt('updated_at', cutoff)
   await supabase.from('news_articles').delete().lt('published_at', cutoff)

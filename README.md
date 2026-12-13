@@ -87,7 +87,7 @@ flowchart TD
     Pipeline -->|Persist articles and analysis| DB
 ```
 
-The feed endpoints serve cached stories first. When the feed is missing or stale, the API runs ingestion and schedules additional work after responding. Opening a story triggers comparison and narrative generation; FreeNewsAPI detail lookups are limited to indexed article UUIDs and are cached in Supabase.
+The feed endpoints serve cached stories first, showing stories with coverage published in the last five days. When the feed is missing or stale, the API runs ingestion and schedules additional work after responding. Feed articles and story cards older than five days are pruned during stale-feed refresh. Opening a story triggers comparison and narrative generation; FreeNewsAPI detail lookups are limited to indexed article UUIDs and are cached in Supabase.
 
 ### Endpoint reference
 
